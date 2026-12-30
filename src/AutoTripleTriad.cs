@@ -3,12 +3,13 @@
 using System.Collections;
 using System.Collections.Frozen;
 using System.Reflection;
-using DailyRoutines.Extensions;
+using System.Runtime.InteropServices;
 using DailyRoutines.Module.Abstractions;
 using DailyRoutines.Module.Enums;
 using DailyRoutines.Module.Models;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Component.GUI;
@@ -23,14 +24,14 @@ namespace DailyRoutines.ModulesPublic;
 
 internal unsafe class AutoTripleTriad : ModuleBase
 {
-    public override ModuleInfo Info { get; } = new()
+    public override ModuleInfo Info => field ??= new()
     {
         Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
                     "九宫幻卡自动化" :
                     "Auto Triple Triad",
         Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
-                          "自动与 NPC 进行九宫幻卡连续对战。\n支持直到集齐未拥有卡牌后停止、完成指定次数后停止，以及自动读取胜率最高的卡组。\n※ 本模块仅作交互辅助，【必须】配合并加载外部插件 TriadBuddy 才能正常工作。" :
-                          "Auto play Triple Triad matches continuously.\nSupports stopping after collecting all cards, reaching target count, and auto recommended deck.\n※ This is only an interaction helper. MUST load external plugin TriadBuddy to work.",
+                          "点击“挑战”后自动与 NPC 连续对战，支持按次数或集齐掉落卡后停止。\n※ 仅作交互控制，需配合 TriadBuddy 插件使用。" :
+                          "Automatically plays consecutive Triple Triad NPC matches after clicking Challenge, with match-count and drop-collection stop options.\n※ Interaction helper only; requires TriadBuddy.",
         Category            = ModuleCategory.System,
         Author              = ["nypasu"],
         ReportURL           = "https://github.com/nypasu/DailyRoutines.LocalModules/issues",
@@ -63,6 +64,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
     private FrozenDictionary<ushort, uint>? cardToItemMap;
     private Config                          config = null!;
     private bool    isChinese;
+    private bool    isAutoPlaying;
     private bool    isUpdateRegistered;
     private bool    isInMatch;
     private bool    isResultShown;
@@ -80,16 +82,10 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
     protected override void Init()
     {
-        config    = Config.Load(this) ?? new();
-        isChinese = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified;
+        config        = LoadConfig<Config>();
+        isChinese     = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified;
+        isAutoPlaying = false;
         triadBuddy.Reset();
-
-        // 防止上次异常退出导致运行态自动对战开关残留在配置中
-        if (config.EnableTripleTriad)
-        {
-            config.EnableTripleTriad = false;
-            config.Save(this);
-        }
 
         IAddonLifecycle.Instance().RegisterListener(AddonEvent.PostSetup, TriadAddonNames, OnTriadPostSetup);
 
@@ -108,12 +104,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
         if (wasAnyTriadUIOpen)
             ToggleOverlayConfig(false);
 
-        if (config is { EnableTripleTriad: true })
-        {
-            config.EnableTripleTriad = false;
-            config.Save(this);
-        }
-
+        isAutoPlaying           = false;
         isInMatch               = false;
         isResultShown           = false;
         wasPrepOpen             = false;
@@ -152,13 +143,10 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
     protected override void ConfigUI()
     {
-        if (config.EnableTripleTriad)
+        if (isAutoPlaying)
         {
             if (ImGui.Button(isChinese ? "停止自动打牌" : "Stop Auto Play"))
-            {
-                config.EnableTripleTriad = false;
-                config.Save(this);
-            }
+                isAutoPlaying = false;
 
             ImGui.Spacing();
             ImGui.Text(
@@ -187,7 +175,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             if (config.PlayUntilAllUnownedCardsDrop)
                 config.PlayXTimes = false;
 
-            config.Save(this);
+            SaveConfig();
         }
 
         if (ImGui.Checkbox(isChinese ? "挑战指定次数" : "Play a specific number of times", ref config.PlayXTimes))
@@ -195,7 +183,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             if (config.PlayXTimes)
                 config.PlayUntilAllUnownedCardsDrop = false;
 
-            config.Save(this);
+            SaveConfig();
         }
 
         if (config.PlayXTimes)
@@ -209,13 +197,13 @@ internal unsafe class AutoTripleTriad : ModuleBase
                     if (config.TimesToPlay < 1)
                         config.TimesToPlay = 1;
 
-                    config.Save(this);
+                    SaveConfig();
                 }
             }
         }
 
-        if (ImGui.Checkbox(isChinese ? "自动选用胜率最高卡组" : "Automatically use recommended deck", ref config.UseRecommendedDeck))
-            config.Save(this);
+        if (ImGui.Checkbox(isChinese ? "自动选用推荐卡组" : "Automatically use recommended deck", ref config.UseRecommendedDeck))
+            SaveConfig();
 
         if (!config.UseRecommendedDeck)
         {
@@ -226,7 +214,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
                 if (ImGui.IsItemDeactivatedAfterEdit())
                 {
                     config.SelectedDeck = Math.Clamp(config.SelectedDeck, 1, 10);
-                    config.Save(this);
+                    SaveConfig();
                 }
             }
         }
@@ -241,11 +229,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             using (ImRaii.PushIndent())
             {
                 for (var i = 0; i < npcDropsCache.Count; i++)
-                {
-                    var drop   = npcDropsCache[i];
-                    var symbol = IsCardOwned(drop.CardID) ? "[√]" : "[  ]";
-                    ImGui.Text($"{symbol} {drop.Name}");
-                }
+                    ImGui.TextUnformatted(npcDropsCache[i].DisplayText);
             }
         }
     }
@@ -254,11 +238,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
     #region Automation Loop
 
-    private void OnTriadPostSetup
-    (
-        AddonEvent type,
-        AddonArgs  args
-    )
+    private void OnTriadPostSetup(AddonEvent type, AddonArgs args)
     {
         // PostSetup 阶段窗口尚未显示，先刷新活跃时间戳以覆盖等待 Show 的缓冲期
         lastAnyTriadUIOpenTime = Environment.TickCount64;
@@ -291,6 +271,9 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
             if (isPrepOpen && throttler.Throttle("NPCCheck", NPC_CHECK_INTERVAL_MS))
                 UpdateNPCDropsCacheIfChanged();
+
+            if (npcDropsCache.Count > 0 && throttler.Throttle("DropOwnedRefresh", NPC_CHECK_INTERVAL_MS))
+                RefreshNPCDropsOwnership();
         }
         else if (now - lastAnyTriadUIOpenTime > UI_IDLE_GRACE_MS)
         {
@@ -302,12 +285,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
                 wasAnyTriadUIOpen = false;
             }
 
-            if (config.EnableTripleTriad)
-            {
-                config.EnableTripleTriad = false;
-                config.Save(this);
-            }
-
+            isAutoPlaying           = false;
             isInMatch               = false;
             isResultShown           = false;
             wasPrepOpen             = false;
@@ -324,13 +302,12 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
         wasPrepOpen = isPrepOpen;
 
-        if (lastPrepCloseTime > 0 && now - lastPrepCloseTime < UI_IDLE_GRACE_MS && isSelDeckOpen && !config.EnableTripleTriad)
+        if (lastPrepCloseTime > 0 && now - lastPrepCloseTime < UI_IDLE_GRACE_MS && isSelDeckOpen && !isAutoPlaying)
         {
             if (triadBuddy.TryInitialize())
             {
-                config.EnableTripleTriad = true;
-                matchCount               = 0;
-                config.Save(this);
+                isAutoPlaying = true;
+                matchCount    = 0;
             }
 
             lastPrepCloseTime = 0;
@@ -342,7 +319,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             isExitingFromCompletion = false;
         }
 
-        if (!config.EnableTripleTriad || GameState.IsInPVPArea)
+        if (!isAutoPlaying || GameState.IsInPVPArea)
             return;
 
         isInMatch = isGameOpen;
@@ -368,10 +345,10 @@ internal unsafe class AutoTripleTriad : ModuleBase
         var gameAddon    = Addons.TripleTriad;
         var resultAddon  = Addons.TripleTriadResult;
 
-        return (prepAddon    != null && prepAddon->IsVisible)    ||
+        return (prepAddon != null && prepAddon->IsVisible) ||
                (selDeckAddon != null && selDeckAddon->IsVisible) ||
-               (gameAddon    != null && gameAddon->IsVisible)    ||
-               (resultAddon  != null && resultAddon->IsVisible);
+               (gameAddon != null && gameAddon->IsVisible) ||
+               (resultAddon != null && resultAddon->IsVisible);
     }
 
     private void ProcessSelectString()
@@ -382,8 +359,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
         if (config.PlayXTimes && matchCount >= config.TimesToPlay)
         {
-            config.EnableTripleTriad = false;
-            config.Save(this);
+            isAutoPlaying = false;
             IChatGui.Instance().Print(
                 isChinese ?
                     "已完成设定的游玩次数，自动停止九宫幻卡自动对战。" :
@@ -415,12 +391,15 @@ internal unsafe class AutoTripleTriad : ModuleBase
         {
             isResultShown  = true;
             resultShowTime = now;
-            if (config.EnableTripleTriad)
+            if (isAutoPlaying)
                 matchCount++;
         }
 
         if (now - resultShowTime < RESULT_ANIMATION_WAIT_MS || !throttler.Throttle("ResultAction", ACTION_THROTTLE_MS))
             return;
+
+        if (npcDropsCache.Count > 0)
+            RefreshNPCDropsOwnership();
 
         var shouldStop = false;
 
@@ -455,7 +434,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             catch (Exception ex)
             {
                 IChatGui.Instance().PrintError(isChinese ? $"检查全收集状态失败: {ex.Message}" : $"Failed to check collection status: {ex.Message}");
-                DLog.Error("AutoTripleTriad: 检查全收集状态失败", ex);
+                DLog.Error("[AutoTripleTriad] 检查全收集状态失败", ex);
             }
         }
         else if (config.PlayXTimes && matchCount >= config.TimesToPlay)
@@ -470,9 +449,8 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
         if (shouldStop)
         {
-            config.EnableTripleTriad = false;
-            isExitingFromCompletion  = true;
-            config.Save(this);
+            isAutoPlaying           = false;
+            isExitingFromCompletion = true;
             addonResult->Callback(0, 0u);
             addonResult->Close(true);
         }
@@ -512,15 +490,34 @@ internal unsafe class AutoTripleTriad : ModuleBase
                         cardName = tempName;
                 }
 
-                npcDropsCache.Add(new(cardName, cardID));
+                var isOwned = IsCardOwned(cardID);
+                npcDropsCache.Add(new(cardName, cardID, isOwned, FormatDropDisplay(cardName, isOwned)));
             }
         }
         catch (Exception ex)
         {
             IChatGui.Instance().PrintError(isChinese ? $"获取NPC卡牌掉落失败: {ex.Message}" : $"Failed to get NPC card drops: {ex.Message}");
-            DLog.Error("AutoTripleTriad: 获取NPC卡牌掉落失败", ex);
+            DLog.Error("[AutoTripleTriad] 获取NPC卡牌掉落失败", ex);
         }
     }
+
+    private void RefreshNPCDropsOwnership()
+    {
+        var drops = CollectionsMarshal.AsSpan(npcDropsCache);
+        for (var i = 0; i < drops.Length; i++)
+        {
+            ref var drop    = ref drops[i];
+            var     isOwned = IsCardOwned(drop.CardID);
+            if (drop.IsOwned == isOwned)
+                continue;
+
+            drop.IsOwned     = isOwned;
+            drop.DisplayText = FormatDropDisplay(drop.Name, isOwned);
+        }
+    }
+
+    private static string FormatDropDisplay(string name, bool isOwned) =>
+        isOwned ? $"[√] {name}" : $"[  ] {name}";
 
     private void ProcessAutoPlay()
     {
@@ -581,9 +578,8 @@ internal unsafe class AutoTripleTriad : ModuleBase
         catch (Exception ex)
         {
             IChatGui.Instance().PrintError(isChinese ? $"自动出牌反射调用失败: {ex.Message}" : $"Failed to invoke external solver: {ex.Message}");
-            DLog.Error("AutoTripleTriad: 自动出牌反射调用失败", ex);
-            config.EnableTripleTriad = false;
-            config.Save(this);
+            DLog.Error("[AutoTripleTriad] 自动出牌反射调用失败", ex);
+            isAutoPlaying = false;
         }
     }
 
@@ -618,7 +614,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             catch (Exception ex)
             {
                 IChatGui.Instance().PrintError(isChinese ? $"读取推荐卡组失败: {ex.Message}" : $"Failed to read recommended deck: {ex.Message}");
-                DLog.Error("AutoTripleTriad: 读取推荐卡组失败", ex);
+                DLog.Error("[AutoTripleTriad] 读取推荐卡组失败", ex);
             }
         }
 
@@ -642,18 +638,22 @@ internal unsafe class AutoTripleTriad : ModuleBase
         }
         catch (Exception ex)
         {
-            DLog.Error($"AutoTripleTriad: 手册卡牌解锁检查失败 cardID={cardID}", ex);
+            DLog.Error($"[AutoTripleTriad] 手册卡牌解锁检查失败 cardID={cardID}", ex);
         }
 
         try
         {
-            var map = GetOrBuildCardToItemMap();
-            if (map.TryGetValue(cardID, out var itemID) && LocalPlayerState.GetItemCount(itemID) > 0)
+            var inventory = InventoryManager.Instance();
+            if (inventory != null &&
+                GetOrBuildCardToItemMap().TryGetValue(cardID, out var itemID) &&
+                inventory->GetInventoryItemCount(itemID, isHq: false, checkEquipped: false, checkArmory: false) > 0)
+            {
                 return true;
+            }
         }
         catch (Exception ex)
         {
-            DLog.Error($"AutoTripleTriad: 背包卡牌检查失败 cardID={cardID}", ex);
+            DLog.Error($"[AutoTripleTriad] 背包卡牌检查失败 cardID={cardID}", ex);
         }
 
         return false;
@@ -683,7 +683,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
         if (frozen.Count > 0)
             cardToItemMap = frozen;
 
-        DLog.Debug($"AutoTripleTriad: 卡牌物品映射初始化完成，加载 {frozen.Count} 项");
+        DLog.Debug($"[AutoTripleTriad] 卡牌物品映射初始化完成，加载 {frozen.Count} 项");
         return frozen;
     }
 
@@ -807,7 +807,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             }
             catch (Exception ex)
             {
-                DLog.Warning($"AutoTripleTriad: 反射初始化异常: {ex.Message}");
+                DLog.Warning($"[AutoTripleTriad] 反射初始化异常: {ex.Message}");
                 return false;
             }
         }
@@ -849,11 +849,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             return true;
         }
 
-        public bool TryGetNPCRewardCards
-        (
-            int          npcID,
-            List<ushort> output
-        )
+        public bool TryGetNPCRewardCards(int npcID, List<ushort> output)
         {
             output.Clear();
             if (!isInitialized || npcID < 0)
@@ -879,14 +875,12 @@ internal unsafe class AutoTripleTriad : ModuleBase
             return true;
         }
 
-        public bool TryReadSolverMove
-        (
+        public bool TryReadSolverMove(
             out bool    hasErrors,
             out object? status,
             out bool    hasMove,
             out int     cardIndex,
-            out int     boardIndex
-        )
+            out int     boardIndex)
         {
             hasErrors  = false;
             status     = null;
@@ -923,11 +917,7 @@ internal unsafe class AutoTripleTriad : ModuleBase
             return true;
         }
 
-        public bool TryReadRecommendedDeck
-        (
-            out bool isReady,
-            out int  bestDeckID
-        )
+        public bool TryReadRecommendedDeck(out bool isReady, out int bestDeckID)
         {
             isReady    = false;
             bestDeckID = -1;
@@ -961,7 +951,6 @@ internal unsafe class AutoTripleTriad : ModuleBase
 
     private class Config : ModuleConfig
     {
-        public bool EnableTripleTriad;
         public bool PlayUntilAllUnownedCardsDrop;
         public bool PlayXTimes;
         public int  TimesToPlay        = 1;
@@ -969,7 +958,13 @@ internal unsafe class AutoTripleTriad : ModuleBase
         public int  SelectedDeck       = 1;
     }
 
-    private readonly record struct DropCardEntry(string Name, ushort CardID);
+    private struct DropCardEntry(string name, ushort cardID, bool isOwned, string displayText)
+    {
+        public string Name        = name;
+        public ushort CardID      = cardID;
+        public bool   IsOwned     = isOwned;
+        public string DisplayText = displayText;
+    }
 
     private const uint UPDATE_THROTTLE_MS            = 30;
     private const int  NPC_CHECK_INTERVAL_MS         = 500;

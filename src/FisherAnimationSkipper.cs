@@ -15,14 +15,14 @@ namespace DailyRoutines.ModulesPublic;
 
 internal unsafe class FisherAnimationSkipper : ModuleBase
 {
-    public override ModuleInfo Info { get; } = new()
+    public override ModuleInfo Info => field ??= new()
     {
         Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
                     "捕鱼人动画跳过" :
                     "Fisher Animation Skipper",
         Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
-                          "跳过大部分钓鱼动画演出。" :
-                          "Skips most fishing animations.",
+                          "跳过大部分钓鱼动画，切职捕鱼人时弹出悬浮开关。" :
+                          "Skips most fishing animations and shows a toggle overlay as Fisher.",
         Category  = ModuleCategory.CraftGather,
         Author    = ["nypasu"],
         ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
@@ -130,22 +130,14 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
 
     private void ApplyFilterState(bool enable)
     {
-        if (enable)
+        if (enable && !EnsureHooksCreated())
         {
-            if (!EnsureHooksCreated())
-            {
-                isSkipperEnabled = false;
-                return;
-            }
+            isSkipperEnabled = false;
+            return;
+        }
 
-            getResourceSyncHook?.Enable();
-            getResourceAsyncHook?.Enable();
-        }
-        else
-        {
-            getResourceSyncHook?.Disable();
-            getResourceAsyncHook?.Disable();
-        }
+        getResourceSyncHook.Toggle(enable);
+        getResourceAsyncHook.Toggle(enable);
     }
 
     private bool EnsureHooksCreated()
@@ -184,8 +176,7 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
         }
     }
 
-    private ResourceHandle* GetResourceSyncDetour
-    (
+    private ResourceHandle* GetResourceSyncDetour(
         ResourceManager*  manager,
         ResourceCategory* category,
         uint*             type,
@@ -193,8 +184,7 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
         CStringPointer    path,
         void*             unknown,
         void*             unkDebugPtr,
-        uint              unkDebugInt
-    )
+        uint              unkDebugInt)
     {
         var hook = Volatile.Read(ref getResourceSyncHook);
         if (hook == null)
@@ -208,8 +198,7 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
             return hook.Original(manager, category, type, &redirectedHash, redirectedPath, unknown, unkDebugPtr, unkDebugInt);
     }
 
-    private ResourceHandle* GetResourceAsyncDetour
-    (
+    private ResourceHandle* GetResourceAsyncDetour(
         ResourceManager*  manager,
         ResourceCategory* category,
         uint*             type,
@@ -218,8 +207,7 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
         void*             unknown,
         bool              isUnknown,
         void*             unkDebugPtr,
-        uint              unkDebugInt
-    )
+        uint              unkDebugInt)
     {
         var hook = Volatile.Read(ref getResourceAsyncHook);
         if (hook == null)
@@ -233,11 +221,7 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
             return hook.Original(manager, category, type, &redirectedHash, redirectedPath, unknown, isUnknown, unkDebugPtr, unkDebugInt);
     }
 
-    private static bool ShouldRedirectResource
-    (
-        ResourceCategory* category,
-        CStringPointer    path
-    )
+    private static bool ShouldRedirectResource(ResourceCategory* category, CStringPointer path)
     {
         if (category == null || *category != ResourceCategory.Chara || !path.HasValue)
             return false;
@@ -251,16 +235,16 @@ internal unsafe class FisherAnimationSkipper : ModuleBase
     }
 
     private static bool IsFishingAction(ReadOnlySpan<byte> key) =>
-        key.StartsWith("fishing/"u8)       ||
+        key.StartsWith("fishing/"u8) ||
         key.StartsWith("fishing_chair/"u8) ||
         key.StartsWith("event_base/event_base_fishing"u8);
 
     private static bool IsExcludedAction(ReadOnlySpan<byte> key) =>
-        key.IndexOf("hit_bite"u8) >= 0   ||
+        key.IndexOf("hit_bite"u8) >= 0 ||
         key.IndexOf("hit_strike"u8) >= 0 ||
         key.IndexOf("hit_excite"u8) >= 0 ||
-        key.EndsWith("/idle"u8)          ||
-        key.EndsWith("retrieve_idle"u8)  ||
+        key.EndsWith("/idle"u8) ||
+        key.EndsWith("retrieve_idle"u8) ||
         key.EndsWith("reeling_idle"u8);
 
     #endregion

@@ -5,8 +5,8 @@ using System.Text.RegularExpressions;
 using DailyRoutines.Module.Enums;
 using DailyRoutines.Module.Models;
 using Dalamud.Game.ClientState.Conditions;
-using Dalamud.Game.ClientState.Objects.Enums;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using Lumina.Text.ReadOnly;
@@ -18,14 +18,14 @@ namespace DailyRoutines.ModulesPublic;
 
 internal unsafe class AutoQuestSay : ModuleBase
 {
-    public override ModuleInfo Info { get; } = new()
+    public override ModuleInfo Info => field ??= new()
     {
         Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
                     "自动任务说话" :
                     "Auto Quest Say",
         Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
-                          "当任务目标要求在当前频道说出指定台词时，点击目标将自动在当前频道发送台词。" :
-                          "Automatically sends the required chat line when clicking on quest targets that require saying specific lines.",
+                          "点击需发言的任务目标时，自动在说话频道（/say）发送台词。" :
+                          "Automatically sends the required quest phrase in Say (/say) when clicking the target.",
         Category  = ModuleCategory.System,
         Author    = ["nypasu"],
         ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
@@ -66,11 +66,7 @@ internal unsafe class AutoQuestSay : ModuleBase
 
     #region Interaction Handling
 
-    private void OnConditionChanged
-    (
-        ConditionFlag flag,
-        bool          value
-    )
+    private void OnConditionChanged(ConditionFlag flag, bool value)
     {
         if (!value && flag is ConditionFlag.Jumping
                            or ConditionFlag.Jumping61
@@ -86,7 +82,7 @@ internal unsafe class AutoQuestSay : ModuleBase
         if (condition[ConditionFlag.Jumping] || condition[ConditionFlag.Jumping61])
             return true;
 
-        var chara = LocalPlayerState.Object?.ToStruct();
+        var chara = LocalPlayerState.Object;
         return chara != null && chara->IsJumping();
     }
 
@@ -96,48 +92,44 @@ internal unsafe class AutoQuestSay : ModuleBase
         lastSayTime  = 0;
     }
 
-    private void OnPreInteractWithObject
-    (
-        ref bool         isPrevented,
-        ref IGameObject? targetObj,
-        ref bool         checkLOS
-    )
+    private void OnPreInteractWithObject(ref bool isPrevented, ref GameObject* targetObj, ref bool checkLOS)
     {
-        if (targetObj == null                                                             ||
-            targetObj.ObjectKind is not (ObjectKind.EventNpc or ObjectKind.EventObj)     ||
-            !targetObj.IsTargetable)
+        if (targetObj == null ||
+            targetObj->ObjectKind is not (ObjectKind.EventNpc or ObjectKind.EventObj) ||
+            !targetObj->GetIsTargetable())
         {
             return;
         }
 
         try
         {
+            var targetID     = targetObj->BaseId;
             var questManager = QuestManager.Instance();
-            if (questManager == null || !TryMatchActiveSayQuest(questManager, targetObj.DataID, out var phrase))
+            if (questManager == null || !TryMatchActiveSayQuest(questManager, targetID, out var phrase))
                 return;
 
             var condition = ICondition.Instance();
             if (condition.Any(BlockedConditions))
                 return;
 
-            var maxDist   = INTERACT_EXTRA_DISTANCE + targetObj.HitboxRadius;
+            var maxDist   = INTERACT_EXTRA_DISTANCE + targetObj->HitboxRadius;
             var maxDistSq = maxDist * maxDist;
-            if (LocalPlayerState.DistanceTo3DSquared(targetObj.Position) > maxDistSq)
+            if (LocalPlayerState.DistanceTo3DSquared(targetObj->Position) > maxDistSq)
                 return;
 
             // 拦截原生交互，避免弹出对话打断说话判定
             isPrevented = true;
 
             var now = Environment.TickCount64;
-            if (targetObj.DataID == lastTargetID && now - lastSayTime < SAY_DEBOUNCE_MS)
+            if (targetID == lastTargetID && now - lastSayTime < SAY_DEBOUNCE_MS)
                 return;
 
-            lastTargetID = targetObj.DataID;
+            lastTargetID = targetID;
             lastSayTime  = now;
 
-            if (!condition[ConditionFlag.Mounted]                  &&
+            if (!condition[ConditionFlag.Mounted] &&
                 !condition[ConditionFlag.MountOrOrnamentTransition] &&
-                !IsPlayerJumping(condition)                        &&
+                !IsPlayerJumping(condition) &&
                 now - lastUnstableEndTime >= GROUNDED_SETTLE_MS)
             {
                 TaskHelper?.Abort();
@@ -145,21 +137,15 @@ internal unsafe class AutoQuestSay : ModuleBase
                 return;
             }
 
-            WaitAndSay(targetObj.DataID, targetObj.Position, maxDistSq, phrase);
+            WaitAndSay(targetID, targetObj->Position, maxDistSq, phrase);
         }
         catch (Exception ex)
         {
-            DLog.Error("AutoQuestSay: Failed to process target interaction.", ex);
+            DLog.Error("[AutoQuestSay] Failed to process target interaction.", ex);
         }
     }
 
-    private void WaitAndSay
-    (
-        uint    targetID,
-        Vector3 targetPos,
-        float   maxDistSq,
-        string  phrase
-    )
+    private void WaitAndSay(uint targetID, Vector3 targetPos, float maxDistSq, string phrase)
     {
         TaskHelper?.Abort();
 
@@ -180,9 +166,9 @@ internal unsafe class AutoQuestSay : ModuleBase
 
             if (condition[ConditionFlag.Mounted])
             {
-                if (!condition[ConditionFlag.MountOrOrnamentTransition]     &&
-                    !jumping                                                &&
-                    now - lastUnstableEndTime >= DISMOUNT_GROUNDED_MS       &&
+                if (!condition[ConditionFlag.MountOrOrnamentTransition] &&
+                    !jumping &&
+                    now - lastUnstableEndTime >= DISMOUNT_GROUNDED_MS &&
                     now - lastDismountAttempt >= DISMOUNT_RETRY_INTERVAL_MS)
                 {
                     MountCommand.Dismount();
@@ -218,12 +204,7 @@ internal unsafe class AutoQuestSay : ModuleBase
         }, "WaitAndSay", timeoutAction: ResetDebounce);
     }
 
-    private static bool TryMatchActiveSayQuest
-    (
-        QuestManager* questManager,
-        uint          targetID,
-        out string    phrase
-    )
+    private static bool TryMatchActiveSayQuest(QuestManager* questManager, uint targetID, out string phrase)
     {
         phrase = string.Empty;
         var normalQuests = questManager->NormalQuests;
@@ -267,11 +248,7 @@ internal unsafe class AutoQuestSay : ModuleBase
 
     #region Dialogue & Sheet Extraction
 
-    private static string? ExtractSayPhrase
-    (
-        Quest questRow,
-        byte  sequence
-    )
+    private static string? ExtractSayPhrase(Quest questRow, byte sequence)
     {
         var qIDStr        = questRow.Id.ToString().PadLeft(5, '0');
         var dir           = qIDStr.Length >= 5 ? qIDStr[^5..^2] : "000";

@@ -12,14 +12,14 @@ namespace DailyRoutines.ModulesPublic;
 
 internal class RetainerAutoTalkSkip : ModuleBase
 {
-    public override ModuleInfo Info { get; } = new()
+    public override ModuleInfo Info => field ??= new()
     {
         Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
                     "雇员自动跳过对话" :
                     "Retainer Auto Talk Skip",
         Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
-                          "与雇员交互期间临时启用“自动跳过对话”。" :
-                          "Temporarily enables AutoTalkSkip while interacting with retainers.",
+                          "使用传唤铃与雇员交互期间临时启用“自动跳过对话”。" :
+                          "Temporarily enables AutoTalkSkip while using a Summoning Bell.",
         Category  = ModuleCategory.System,
         Author    = ["nypasu"],
         ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
@@ -57,11 +57,7 @@ internal class RetainerAutoTalkSkip : ModuleBase
 
     #region Event Handlers
 
-    private void OnConditionChanged
-    (
-        ConditionFlag flag,
-        bool          value
-    )
+    private void OnConditionChanged(ConditionFlag flag, bool value)
     {
         if (flag == ConditionFlag.OccupiedSummoningBell)
         {
@@ -110,11 +106,7 @@ internal class RetainerAutoTalkSkip : ModuleBase
         _ = RunTransitionLoopAsync(module, shouldLoad);
     }
 
-    private async Task RunTransitionLoopAsync
-    (
-        ModuleBase module,
-        bool       shouldLoad
-    )
+    private async Task RunTransitionLoopAsync(ModuleBase module, bool shouldLoad)
     {
         while (true)
         {
@@ -152,11 +144,7 @@ internal class RetainerAutoTalkSkip : ModuleBase
         }
     }
 
-    private bool TryPrepareNextTransitionLocked
-    (
-        [NotNullWhen(true)] out ModuleBase? module,
-        out bool                            shouldLoad
-    )
+    private bool TryPrepareNextTransitionLocked([NotNullWhen(true)] out ModuleBase? module, out bool shouldLoad)
     {
         module     = null;
         shouldLoad = false;
@@ -165,8 +153,8 @@ internal class RetainerAutoTalkSkip : ModuleBase
         {
             var manager = ModuleManager.Instance();
             if (!manager.TryGetModuleByName(ModuleIDs.AutoTalkSkip, out var target) ||
-                target == null                                                      ||
-                target.IsEnabled                                                    ||
+                target == null ||
+                target.IsEnabled ||
                 manager.IsModuleConfiguredEnabled(target))
             {
                 desiredAutoEnable = false;
@@ -185,8 +173,8 @@ internal class RetainerAutoTalkSkip : ModuleBase
 
             var manager = ModuleManager.Instance();
             if (!manager.TryGetModuleByName(ModuleIDs.AutoTalkSkip, out var target) ||
-                target == null                                                      ||
-                !target.IsEnabled                                                   ||
+                target == null ||
+                !target.IsEnabled ||
                 manager.IsModuleConfiguredEnabled(target))
             {
                 return false;

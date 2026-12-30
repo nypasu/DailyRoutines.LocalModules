@@ -6,23 +6,21 @@ using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using FFXIVClientStructs.FFXIV.Client.UI;
-using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Text;
-using OmenTools.Info.Game.Data;
 using OmenTools.Interop.Game.Lumina;
 
 namespace DailyRoutines.ModulesPublic;
 
 internal unsafe class WondrousTailsPredictor : ModuleBase
 {
-    public override ModuleInfo Info { get; } = new()
+    public override ModuleInfo Info => field ??= new()
     {
         Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
                     "天书连线概率" :
                     "Wondrous Tails Predictor",
         Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
-                          "在天书界面实时计算并显示连线概率，辅助洗牌决策。" :
-                          "Calculates and displays line probabilities in Wondrous Tails, assisting with shuffle decisions.",
+                          "在库洛的奇谈书界面实时显示连线概率，辅助“重新贴”决策。" :
+                          "Displays live line probabilities in Wondrous Tails to assist with Shuffle decisions.",
         Category  = ModuleCategory.Interface,
         Author    = ["nypasu"],
         ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
@@ -71,7 +69,7 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
 
         ClearCache();
 
-        var addon = (AddonWeeklyBingo*)Addons.WeeklyBingo;
+        var addon = (AddonWeeklyBingo*)WeeklyBingo;
         if (addon != null && addon->RootNode != null)
             UpdateProbabilities(addon);
     }
@@ -93,11 +91,7 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
 
     #region UI Sync
 
-    private void OnAddonEvent
-    (
-        AddonEvent type,
-        AddonArgs  args
-    )
+    private void OnAddonEvent(AddonEvent type, AddonArgs args)
     {
         if (type == AddonEvent.PreFinalize)
             ClearCache();
@@ -154,7 +148,7 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
         if (baseTitles.Length < 3)
             return;
 
-        var addon = (AddonWeeklyBingo*)Addons.WeeklyBingo;
+        var addon = (AddonWeeklyBingo*)WeeklyBingo;
         if (addon == null || addon->RootNode == null)
             return;
 
@@ -171,12 +165,7 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
             node3->SetText(baseTitles[2]);
     }
 
-    private static byte[] BuildLineTextBytes
-    (
-        string title,
-        double value,
-        double highThreshold
-    )
+    private static byte[] BuildLineTextBytes(string title, double value, double highThreshold)
     {
         var text = $"{value:P2}";
         ushort color = value switch
@@ -214,11 +203,7 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
         public ReadOnlySpan<byte> EmptySlots;
     }
 
-    private static (double Line1, double Line2, double Line3) CalculateExactProbabilities
-    (
-        ushort state,
-        int    placed
-    )
+    private static (double Line1, double Line2, double Line3) CalculateExactProbabilities(ushort state, int placed)
     {
         if (placed >= MAX_STICKERS)
         {
@@ -240,13 +225,7 @@ internal unsafe class WondrousTailsPredictor : ModuleBase
         var total = TotalPaths[placed];
         return ((double)ctx.Line1 / total, (double)ctx.Line2 / total, (double)ctx.Line3 / total);
 
-        static void Enumerate
-        (
-            int               startIdx,
-            int               need,
-            ushort            board,
-            ref SearchContext ctx
-        )
+        static void Enumerate(int startIdx, int need, ushort board, ref SearchContext ctx)
         {
             if (need == 1)
             {

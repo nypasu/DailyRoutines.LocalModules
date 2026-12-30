@@ -1,7 +1,6 @@
 #nullable enable
 
 using System.Numerics;
-using AddonToolkit.Enums;
 using AddonToolkit.Nodes;
 using AddonToolkit.Styles;
 using DailyRoutines.Module.Enums;
@@ -14,21 +13,20 @@ using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Text.ReadOnly;
 using OmenTools.Info.Game.Data;
 using OmenTools.Interop.Game.Lumina;
-using OmenTools.Interop.Game.Models;
 using AgentWorldTravel = FFXIVClientStructs.Expansion.FFXIV.Client.UI.Agent.AgentWorldTravel;
 
 namespace DailyRoutines.ModulesPublic;
 
 internal unsafe class WorldTravelGroup : ModuleBase
 {
-    public override ModuleInfo Info { get; } = new()
+    public override ModuleInfo Info => field ??= new()
     {
         Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
                     "“跨界传送”大区分组" :
                     "World Travel Data Center Grouping",
         Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
-                          "优化原生“跨界传送”界面，在窗口内按国服原四大区（陆行鸟、莫古力、猫小胖、豆豆柴）四列分组显示全部服务器，便于快速查找并直接发起传送。" :
-                          "Optimizes the native World Travel window by grouping all CN worlds into four data center columns while preserving the native layout and confirmation flow.",
+                          "在原生“跨界传送”界面按国服原四大区分列显示服务器。" :
+                          "Groups worlds by the four CN data centers in the native World Travel window.",
         Category  = ModuleCategory.Interface,
         Author    = ["nypasu"],
         ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
@@ -116,11 +114,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
 
     #region Addon Layout & Nodes
 
-    private void OnAddonEvent
-    (
-        AddonEvent eventType,
-        AddonArgs  args
-    )
+    private void OnAddonEvent(AddonEvent eventType, AddonArgs args)
     {
         var addon = (AtkUnitBase*)args.Addon.Address;
         if (addon == null)
@@ -168,11 +162,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
         isModified = false;
     }
 
-    private static void SetLeftListVisible
-    (
-        AtkUnitBase* addon,
-        bool         visible
-    )
+    private static void SetLeftListVisible(AtkUnitBase* addon, bool visible)
     {
         if (addon->GetNodeById(LEFT_HEADER_NODE_ID) is var headerNode && headerNode != null && headerNode->IsVisible() != visible)
             headerNode->ToggleVisibility(visible);
@@ -181,12 +171,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
             listNode->ToggleVisibility(visible);
     }
 
-    private static void SetNoticePaneBounds
-    (
-        AtkUnitBase* addon,
-        float        y,
-        ushort       height
-    )
+    private static void SetNoticePaneBounds(AtkUnitBase* addon, float y, ushort height)
     {
         var noticeNode = (AtkComponentNode*)addon->GetNodeById(NOTICE_PANE_NODE_ID);
         if (noticeNode == null || noticeNode->Component == null)
@@ -195,12 +180,15 @@ internal unsafe class WorldTravelGroup : ModuleBase
         if (MathF.Abs(noticeNode->Y - y) < 0.5f && noticeNode->Height == height)
             return;
 
-        ref var uld        = ref noticeNode->Component->UldManager;
-        var     clipHeight = (ushort)(height - 20);
-        var     scrollNode = uld.SearchNodeByID<AtkComponentNode>(9);
-        var     scrollBar  = scrollNode != null ?
-                                 (AtkComponentScrollBar*)scrollNode->Component :
-                                 null;
+        ref var uld         = ref noticeNode->Component->UldManager;
+        var     clipHeight  = (ushort)(height - 20);
+        var     worldTravel = (AddonWorldTravelSelect*)addon;
+        var     scrollBar   = worldTravel->HelpTextScrollBar;
+        var     scrollNode  = scrollBar != null && scrollBar->OwnerNode != null ?
+                                  scrollBar->OwnerNode :
+                                  uld.SearchNodeByID<AtkComponentNode>(9);
+        if (scrollBar == null && scrollNode != null)
+            scrollBar = (AtkComponentScrollBar*)scrollNode->Component;
 
         noticeNode->SetYFloat(y);
         noticeNode->SetHeight(height);
@@ -256,7 +244,6 @@ internal unsafe class WorldTravelGroup : ModuleBase
             Size      = new(504f, 260f),
             NodeFlags = NodeFlags.Visible | NodeFlags.Enabled | NodeFlags.EmitsEvents
         };
-        rootContainer.AttachNode(addon, NodePosition.AsLastChild);
 
         hoverHighlight = new NineGridNode
         {
@@ -300,31 +287,41 @@ internal unsafe class WorldTravelGroup : ModuleBase
 
             var textNode = new TextNode
             {
-                Position            = new(colX + 8f, rowY),
-                Size                = new(112f, 26f),
-                Role                = UITextRole.Body,
-                AlignmentType       = AlignmentType.Left,
-                FontSize            = 14,
-                ShowClickableCursor = false
+                Position      = new(colX + 8f, rowY),
+                Size          = new(112f, 26f),
+                Role          = UITextRole.Body,
+                AlignmentType = AlignmentType.Left,
+                FontSize      = 14
             };
             textNode.AddTextFlags(TextFlags.Ellipsis);
             textNode.AttachNode(rootContainer, NodePosition.AsLastChild);
 
+            var hitNode = new CollisionNode
+            {
+                Position            = new(colX, rowY),
+                Size                = new(120f, 26f),
+                ShowClickableCursor = false
+            };
+            hitNode.AttachNode(rootContainer, NodePosition.AsLastChild);
+
             var slotIndex = i;
-            textNode.AddNodeFlags(NodeFlags.Enabled);
-            textNode.AddEvent(AtkEventType.MouseOver,  () => OnSlotMouseOver(slotIndex));
-            textNode.AddEvent(AtkEventType.MouseOut,   () => OnSlotMouseOut(slotIndex));
-            textNode.AddEvent(AtkEventType.MouseClick, args => OnSlotClick(slotIndex, args));
+            hitNode.AddNodeFlags(NodeFlags.Enabled);
+            hitNode.AddEvent(AtkEventType.MouseOver,  () => OnSlotMouseOver(slotIndex));
+            hitNode.AddEvent(AtkEventType.MouseOut,   () => OnSlotMouseOut(slotIndex));
+            hitNode.AddEvent(AtkEventType.MouseClick, args => OnSlotClick(slotIndex, args));
 
             slots[i] = new WorldSlot
             {
                 WorldID       = meta.WorldID,
                 HighlightPos  = new(colX, rowY),
                 TextNode      = textNode,
+                HitNode       = hitNode,
                 LastHomeWorld = ushort.MaxValue,
                 LastReasonKey = uint.MaxValue
             };
         }
+
+        rootContainer.AttachNode(addon, NodePosition.AsLastChild);
 
         noticeDivider = new SeparatorNode(SeparatorKind.Solid)
         {
@@ -335,13 +332,12 @@ internal unsafe class WorldTravelGroup : ModuleBase
         noticeDivider.AttachNode(addon, NodePosition.AsLastChild);
 
         hoveredSlotIndex = -1;
-        addon->UpdateCollisionNodeList(false);
     }
 
     private void DisposeCustomNodes()
     {
         if (hoveredSlotIndex >= 0 && hoveredSlotIndex < slots.Length)
-            slots[hoveredSlotIndex].TextNode?.HideTooltip();
+            slots[hoveredSlotIndex].HitNode?.HideTooltip();
 
         hoveredSlotIndex = -1;
         Array.Clear(slots);
@@ -370,7 +366,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
         for (var i = 0; i < slots.Length; i++)
         {
             ref var slot = ref slots[i];
-            if (slot.TextNode == null)
+            if (slot.TextNode == null || slot.HitNode == null)
                 continue;
 
             if (slot.LastHomeWorld != currentHomeWorld)
@@ -430,13 +426,13 @@ internal unsafe class WorldTravelGroup : ModuleBase
                 _                    => ISeStringEvaluator.Instance().EvaluateFromLogMessage(entry.LogMessageID)
             };
 
-            var isAvailable                   = reasonKey == REASON_AVAILABLE;
-            slot.LastReasonKey                = reasonKey;
-            slot.IsAvailable                  = isAvailable;
-            slot.TextNode.TextTooltip         = tooltip;
-            slot.TextNode.ShowClickableCursor = isAvailable;
-            slot.TextNode.MultiplyColor       = new(isAvailable ? 1f : 0.55f);
-            slot.TextNode.Alpha               = isAvailable ? 1f : 0.65f;
+            var isAvailable                  = reasonKey == REASON_AVAILABLE;
+            slot.LastReasonKey               = reasonKey;
+            slot.IsAvailable                 = isAvailable;
+            slot.HitNode.TextTooltip         = tooltip;
+            slot.HitNode.ShowClickableCursor = isAvailable;
+            slot.TextNode.MultiplyColor      = new(isAvailable ? 1f : 0.55f);
+            slot.TextNode.Alpha              = isAvailable ? 1f : 0.65f;
 
             if (hoveredSlotIndex == i && hoverHighlight != null)
                 hoverHighlight.Alpha = isAvailable ? 1f : 0.45f;
@@ -469,11 +465,7 @@ internal unsafe class WorldTravelGroup : ModuleBase
             hoverHighlight.IsVisible = false;
     }
 
-    private void OnSlotClick
-    (
-        int          slotIndex,
-        AtkEventArgs args
-    )
+    private void OnSlotClick(int slotIndex, AtkEventArgs args)
     {
         if (!args.IsLeftClick || (uint)slotIndex >= slots.Length)
             return;
@@ -517,12 +509,13 @@ internal unsafe class WorldTravelGroup : ModuleBase
 
     private struct WorldSlot
     {
-        public ushort    WorldID;
-        public Vector2   HighlightPos;
-        public TextNode? TextNode;
-        public bool      IsAvailable;
-        public ushort    LastHomeWorld;
-        public uint      LastReasonKey;
+        public ushort         WorldID;
+        public Vector2        HighlightPos;
+        public TextNode?      TextNode;
+        public CollisionNode? HitNode;
+        public bool           IsAvailable;
+        public ushort         LastHomeWorld;
+        public uint           LastReasonKey;
     }
 
     private const string ADDON_NAME                = "WorldTravelSelect";

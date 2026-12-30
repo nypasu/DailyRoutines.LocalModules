@@ -7,25 +7,25 @@ using DailyRoutines.Module.Models;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
 using FFXIVClientStructs.FFXIV.Client.Game.GoldSaucer;
+using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using OmenTools.Dalamud;
 using OmenTools.Interop.Game.Helpers;
 using OmenTools.Interop.Game.Models;
-using ObjectKind = Dalamud.Game.ClientState.Objects.Enums.ObjectKind;
 
 namespace DailyRoutines.ModulesPublic;
 
 internal unsafe class GoldSaucerGATEsHelper : ModuleBase
 {
-    public override ModuleInfo Info { get; } = new()
+    public override ModuleInfo Info => field ??= new()
     {
         Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
                     "金碟机遇临门辅助" :
                     "Gold Saucer GATEs Helper",
         Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
-                          "1. 喷风中的幸存者：提示被吹飞概率最小的站位。\n2. 必中一闪快刀斩魔：显示竹子的倒向范围。\n3. 空军装甲驾驶员：自动瞄准并射击目标。\n※ 部分功能移植自 Saucy 插件。" :
-                          "1. Any Way the Wind Blows: Shows safest spot.\n2. The Slice Is Right: Shows bamboo fall area.\n3. Air Force One: Automatically shoots targets.\n※ Partially based on Saucy.",
+                          "1. 喷风中的幸存者：标示吹飞概率最低的站位。\n2. 必中一闪快刀斩魔：提前绘制竹子攻击范围。\n3. 空军装甲驾驶员：自动射击高分靶标，避开炸弹。\n※ 部分功能移植自 Saucy 插件。" :
+                          "1. Any Way the Wind Blows: Marks the lowest-knockback spot.\n2. The Slice Is Right: Draws bamboo AoEs in advance.\n3. Air Force One: Auto-fires at high-score targets while avoiding bombs.\n※ Partially ported from Saucy.",
         Category  = ModuleCategory.System,
         Author    = ["Puni.sh", "nypasu"],
         ReportURL = "https://github.com/nypasu/DailyRoutines.LocalModules/issues"
@@ -114,26 +114,22 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
     private static bool IsTelegraphVisible(long firstSeen) =>
         Environment.TickCount64 - firstSeen is >= SLICE_TELEGRAPH_START_MS and < SLICE_TELEGRAPH_END_MS;
 
-    private static bool TryGetSliceHelperType
-    (
-        IGameObject gameObject,
-        out uint    helperType
-    )
+    private static bool TryGetSliceHelperType(GameObject* gameObject, out uint helperType)
     {
         helperType = 0;
-        if (!gameObject.IsValid())
+        if (gameObject == null)
             return false;
 
-        if (gameObject.DataID is >= GIMMICK_SINGLE_RECT and <= GIMMICK_CIRCLE)
+        if (gameObject->BaseId is >= GIMMICK_SINGLE_RECT and <= GIMMICK_CIRCLE)
         {
-            helperType = gameObject.DataID;
+            helperType = gameObject->BaseId;
             return true;
         }
 
-        if (gameObject.ObjectKind == ObjectKind.EventObj &&
-            gameObject.GimmickID is >= GIMMICK_SINGLE_RECT and <= GIMMICK_CIRCLE)
+        if (gameObject->ObjectKind == ObjectKind.EventObj &&
+            gameObject->GimmickId is >= GIMMICK_SINGLE_RECT and <= GIMMICK_CIRCLE)
         {
-            helperType = gameObject.GimmickID;
+            helperType = gameObject->GimmickId;
             return true;
         }
 
@@ -155,15 +151,15 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
             return;
         }
 
-        var gateType = (byte)dir->GateType;
-        if (gateType != GATE_SLICE_IS_RIGHT && (objectSpawnTimes.Count > 0 || activeSliceObjects.Count > 0))
+        var gateType = dir->GateType;
+        if (gateType != GateType.SliceIsRight && (objectSpawnTimes.Count > 0 || activeSliceObjects.Count > 0))
             ClearSliceState();
 
-        if (gateType == GATE_ANY_WAY_THE_WIND_BLOWS)
+        if (gateType == GateType.AnyWayTheWindBlows)
         {
             DrawAnyWayTheWindBlows(dir);
         }
-        else if (gateType == GATE_SLICE_IS_RIGHT)
+        else if (gateType == GateType.SliceIsRight)
         {
             var now = Environment.TickCount64;
             if (now >= nextSliceScanTick)
@@ -185,7 +181,7 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
         if (!dir->Flags.HasFlag(GFateDirectorFlag.IsJoined) || dir->Flags.HasFlag(GFateDirectorFlag.IsFinished))
             return;
 
-        var distSq = Vector3.DistanceSquared(player.Position, SafeSpot);
+        var distSq = Vector3.DistanceSquared(player->Position, SafeSpot);
         var onSpot = distSq < SAFE_SPOT_RADIUS_SQ;
         var colour = onSpot ? COLOUR_WIND_GREEN : COLOUR_WIND_RED;
 
@@ -200,12 +196,18 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
     private void ScanSliceObjects(long now)
     {
         activeSliceObjects.Clear();
-        foreach (var obj in IObjectTable.Instance())
+
+        var objectManager = GameObjectManager.Instance();
+        if (objectManager != null)
         {
-            if (TryGetSliceHelperType(obj, out var helperType))
+            foreach (var ptr in objectManager->ActiveObjects)
             {
-                activeSliceObjects.Add(new(obj.EntityID, obj.Position, obj.Rotation, helperType));
-                objectSpawnTimes.TryAdd(obj.EntityID, now);
+                var obj = ptr.Value;
+                if (TryGetSliceHelperType(obj, out var helperType))
+                {
+                    activeSliceObjects.Add(new(obj->EntityId, obj->Position, obj->Rotation, helperType));
+                    objectSpawnTimes.TryAdd(obj->EntityId, now);
+                }
             }
         }
 
@@ -247,7 +249,7 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
         if (localPlayer == null || !GameViewHelper.TryGetProjection(out var projection))
             return;
 
-        var playerPos = localPlayer.Position;
+        var playerPos = localPlayer->Position;
         for (var i = 0; i < activeSliceObjects.Count; i++)
         {
             var obj = activeSliceObjects[i];
@@ -273,15 +275,13 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
         }
     }
 
-    private static void DrawRectWorld
-    (
+    private static void DrawRectWorld(
         in GameViewProjection projection,
         Vector3               origin,
         float                 rotation,
         float                 length,
         float                 width,
-        uint                  colour
-    )
+        uint                  colour)
     {
         var drawList  = ImGui.GetBackgroundDrawList();
         var halfWidth = width * 0.5f;
@@ -325,14 +325,12 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
         }
     }
 
-    private static void DrawFilledCircleWorld
-    (
+    private static void DrawFilledCircleWorld(
         in GameViewProjection projection,
         Vector3               center,
         float                 radius,
         uint                  fillColour,
-        uint                  outlineColour
-    )
+        uint                  outlineColour)
     {
         var drawList = ImGui.GetBackgroundDrawList();
 
@@ -377,11 +375,8 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
 
     #region Air Force One
 
-    private void OnAddonSetup
-    (
-        AddonEvent type,
-        AddonArgs  args
-    ) => EnterAirForceOne((AtkUnitBase*)args.Addon.Address);
+    private void OnAddonSetup(AddonEvent type, AddonArgs args) =>
+        EnterAirForceOne((AtkUnitBase*)args.Addon.Address);
 
     private void EnterAirForceOne(AtkUnitBase* addon)
     {
@@ -394,11 +389,7 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
         wasInDuty = true;
     }
 
-    private void OnAddonFinalize
-    (
-        AddonEvent type,
-        AddonArgs  args
-    )
+    private void OnAddonFinalize(AddonEvent type, AddonArgs args)
     {
         FrameworkManager.Instance().Unreg(OnFrameworkUpdate);
         rideShootingAddon = null;
@@ -497,8 +488,6 @@ internal unsafe class GoldSaucerGATEsHelper : ModuleBase
     #region Constants
 
     private const uint  GOLD_SAUCER_TERRITORY_ID     = 144;
-    private const byte  GATE_ANY_WAY_THE_WIND_BLOWS  = 5;
-    private const byte  GATE_SLICE_IS_RIGHT          = 8;
     private const int   CIRCLE_SEGMENTS              = 40;
     private const int   RECT_SEGMENTS                = 20;
     private const float DOT_RADIUS                   = 6f;

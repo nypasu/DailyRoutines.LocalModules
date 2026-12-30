@@ -1,6 +1,5 @@
 #nullable enable
 
-using DailyRoutines.Extensions;
 using DailyRoutines.Module;
 using DailyRoutines.Module.Abstractions;
 using DailyRoutines.Module.Enums;
@@ -13,14 +12,14 @@ namespace DailyRoutines.ModulesPublic;
 
 internal class AutoJumboCactpotCustom : ModuleBase
 {
-    public override ModuleInfo Info { get; } = new()
+    public override ModuleInfo Info => field ??= new()
     {
         Title = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
                     "自动每周仙人仙彩(改)" :
                     "Auto Jumbo Cactpot (Custom)",
         Description = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified ?
-                          "基于官方同名模块修改，自动购买并选择每周仙人仙彩号码。\n※ 增加了“一号多买”模式：首张票随机生成，15 秒内购买的后续票自动沿用该号码。" :
-                          "Automatically purchases and selects Jumbo Cactpot numbers.\n※ Added 'Synchronized' mode: the first ticket is random, and purchases within 15 seconds reuse that number.",
+                          "基于官方模块修改，自动选号并购买每周仙人仙彩。\n※ 新增“一号多买”模式：首张随机，15 秒内后续购买沿用同号。" :
+                          "Modified from official AutoJumboCactpot; auto-selects numbers and buys Jumbo Cactpot tickets.\n※ Added Synchronized mode: randomizes the first ticket and reuses it within 15 seconds.",
         Category        = ModuleCategory.System,
         Author          = ["AtmoOmen", "nypasu"],
         ReportURL       = "https://github.com/nypasu/DailyRoutines.LocalModules/issues",
@@ -44,7 +43,7 @@ internal class AutoJumboCactpotCustom : ModuleBase
 
     protected override unsafe void Init()
     {
-        config    = Config.Load(this) ?? new();
+        config    = LoadConfig<Config>();
         isChinese = IClientState.Instance().ClientLanguage == ClientLanguage.ChineseSimplified;
 
         if (TaskHelper is null or { IsDisposed: true })
@@ -84,7 +83,7 @@ internal class AutoJumboCactpotCustom : ModuleBase
                     if (ImGui.Selectable(GetModeLabel(mode), mode == config.NumberMode))
                     {
                         config.NumberMode = mode;
-                        config.Save(this);
+                        SaveConfig();
                     }
                 }
             }
@@ -100,7 +99,7 @@ internal class AutoJumboCactpotCustom : ModuleBase
             if (ImGui.IsItemDeactivatedAfterEdit())
             {
                 config.FixedNumber = Math.Clamp(config.FixedNumber, 0, MAX_NUMBER);
-                config.Save(this);
+                SaveConfig();
             }
         }
         else if (config.NumberMode == Mode.RandomOnce)
@@ -127,11 +126,8 @@ internal class AutoJumboCactpotCustom : ModuleBase
 
     #region Core Logic
 
-    private void OnAddon
-    (
-        AddonEvent type,
-        AddonArgs  args
-    ) => EnqueuePurchase();
+    private void OnAddon(AddonEvent type, AddonArgs args) =>
+        EnqueuePurchase();
 
     private unsafe void EnqueuePurchase()
     {
